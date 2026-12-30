@@ -3,7 +3,6 @@
   const changeFolderBtn = document.getElementById('change-folder-btn');
   const chooseFolderBtn = document.getElementById('choose-folder-btn');
   const newFileBtn = document.getElementById('new-file-btn');
-  const defaultExtension = document.getElementById('default-extension');
   const emptyStateEl = document.getElementById('empty-state');
   const fileListEl = document.getElementById('file-list');
   const collapseBtn = document.getElementById('collapse-btn');
@@ -140,12 +139,6 @@
   collapseBtn.addEventListener('click', () => window.workspaceAPI.toggleSidebar());
   expandBtn.addEventListener('click', () => window.workspaceAPI.toggleSidebar());
 
-  defaultExtension.addEventListener('change', () => {
-    window.workspaceAPI.setDefaultExtension(defaultExtension.value);
-  });
-  window.workspaceAPI.onDefaultExtensionChanged((extension) => {
-    defaultExtension.value = extension;
-  });
   window.workspaceAPI.onCollapsedChanged(setCollapsed);
 
   window.workspaceAPI.onWorkspaceChanged((workspaceDir) => {
@@ -160,7 +153,6 @@
   window.workspaceAPI.getInitialState().then((state) => {
     if (!state) return;
     currentFilePath = state.currentFilePath || null;
-    defaultExtension.value = state.defaultExtension;
     setCollapsed(state.collapsed);
     renderWorkspaceHeader(state.workspaceDir);
     renderFileList(state.files);

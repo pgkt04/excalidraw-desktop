@@ -37,11 +37,11 @@ Uncheck **View → Show File Sidebar** to hide the sidebar and its expand button
 
 ## Editable SVG files
 
-Open a `.excalidraw.svg` from the sidebar or with **Ctrl+O** (**Cmd+O** on macOS). To make one in Excalidraw, choose **Export image**, enable **Embed scene**, and export as SVG. A plain SVG without the scene can't be opened as a drawing.
+Open a `.excalidraw.svg` from the sidebar or with **Ctrl+O** (**Cmd+O** on macOS). For a single editable export, choose **Export image → SVG**, enable **Include drawing data** (**Embed scene** in the offline editor), and download the SVG. A plain SVG without the scene can't be opened as a drawing.
 
 **Save** keeps the file's format. For `.excalidraw.svg`, it updates both the visible image and the editable scene, including images you added to the canvas. Use **Save As** to switch formats by changing the filename extension.
 
-New drawings use `.excalidraw` by default. Change **Default format** in the sidebar to use `.excalidraw.svg` instead, or choose a format for one drawing in **New File**. The app doesn't take over your system's `.svg` file association.
+To save new drawings as `.excalidraw.svg` by default, turn on **Use SVG for new drawings** in **Export image → SVG**. In the offline editor, the switch is next to **Embed scene**. Turn it off to go back to `.excalidraw`. You can override the format in **New File**. The app doesn't take over your system's `.svg` file association.
 
 ## Development
 Before building the project, ensure you have the following prerequisites installed:

@@ -911,6 +911,7 @@ function createWindow(filePath) {
 
   const contentView = new WebContentsView({
     webPreferences: {
+      preload: path.join(__dirname, 'dialogs', 'export-preload.js'),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -991,6 +992,9 @@ function createWindow(filePath) {
   let fontCacheTimer = null;
   contentView.webContents.on('did-finish-load', () => {
     clearTimeout(fontCacheTimer);
+    if (CONTENT_ORIGINS.has(contentView.webContents.mainFrame.origin)) {
+      contentView.webContents.send('export:svgDefaultChanged', defaultExtension() === SVG_EXTENSION);
+    }
     if (contentView.webContents.mainFrame.origin !== EXCALIDRAW_ORIGIN) return;
     fontCacheTimer = setTimeout(() => cacheAllFontsForOffline(contentView.webContents), FONT_CACHE_DELAY_MS);
   });
@@ -1067,17 +1071,16 @@ ipcMain.handle('workspace:getState', (event) => {
     files: scanWorkspaceFiles(state.workspaceDir),
     currentFilePath: state.currentFilePath,
     collapsed: !state.sidebarVisible,
-    defaultExtension: defaultExtension(),
   };
 });
 
-ipcMain.handle('workspace:setDefaultExtension', (event, extension) => {
-  if (extension !== JSON_EXTENSION && extension !== SVG_EXTENSION) return;
+ipcMain.on('export:setSvgDefault', (event, enabled) => {
   const state = windowState.get(BrowserWindow.fromWebContents(event.sender)?.id);
-  if (state?.sidebarView.webContents !== event.sender) return;
-  saveWorkspaceState({ ...loadWorkspaceState(), defaultExtension: extension });
-  for (const { sidebarView } of windowState.values()) {
-    sidebarView.webContents.send('workspace:defaultExtensionChanged', extension);
+  if (state?.contentView.webContents !== event.sender || event.senderFrame !== event.sender.mainFrame) return;
+  if (!CONTENT_ORIGINS.has(event.senderFrame.origin) || typeof enabled !== 'boolean') return;
+  saveWorkspaceState({ ...loadWorkspaceState(), defaultExtension: enabled ? SVG_EXTENSION : JSON_EXTENSION });
+  for (const { contentView } of windowState.values()) {
+    contentView.webContents.send('export:svgDefaultChanged', enabled);
   }
 });
 

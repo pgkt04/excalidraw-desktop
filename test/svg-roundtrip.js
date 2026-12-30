@@ -17,7 +17,7 @@ if (!process.versions.electron) {
   return;
 }
 
-const { app, BrowserWindow, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, nativeImage } = require('electron');
 const { readDrawing, writeDrawing } = require('../drawing/files');
 const root = process.argv[2];
 const online = process.argv.includes('--online');
@@ -93,8 +93,30 @@ async function run() {
   assert.deepEqual(await readDrawing(jsonPath), edited);
   console.log('Edited SVG contains visible shapes and an editable scene; JSON round trip passed');
 
-  await sidebar.executeJavaScript(`const select = document.querySelector('#default-extension');
-    select.value = '.excalidraw.svg'; select.dispatchEvent(new Event('change'));`);
+  const menu = Menu.getApplicationMenu();
+  menu.getMenuItemById('show-file-sidebar').click(undefined, win);
+  assert.equal(win.contentView.children[0].getVisible(), false);
+  editor.focus();
+  const modifiers = [process.platform === 'darwin' ? 'meta' : 'control', 'shift'];
+  for (const type of ['keyDown', 'keyUp']) editor.sendInputEvent({ type, keyCode: 'E', modifiers });
+  const click = async (selector) => {
+    const point = await editor.executeJavaScript(`new Promise(resolve => {
+      const find = () => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return requestAnimationFrame(find);
+        el.scrollIntoView({ block: 'nearest' });
+        const { x, y, width, height } = el.getBoundingClientRect();
+        resolve({ x: Math.round(x + width / 2), y: Math.round(y + height / 2) });
+      };
+      find();
+    })`);
+    for (const type of ['mouseDown', 'mouseUp']) editor.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
+  };
+  if (online) await click('input[name="exportFileType"][aria-label="SVG"]');
+  await click('#desktopSvgDefault');
+  assert.equal(await editor.executeJavaScript(`document.querySelector('#desktopSvgDefault').checked`), true);
+  assert.equal(await editor.executeJavaScript(`document.querySelector('#exportEmbedSwitch').checked`), false);
+  for (const type of ['keyDown', 'keyUp']) editor.sendInputEvent({ type, keyCode: 'Escape' });
   const dialogCreated = once(app, 'browser-window-created');
   const newFile = sidebar.executeJavaScript('window.workspaceAPI.newFile()');
   const [, dialog] = await dialogCreated;

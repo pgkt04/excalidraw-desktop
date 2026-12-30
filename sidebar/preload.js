@@ -3,10 +3,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('workspaceAPI', {
   getInitialState: () => ipcRenderer.invoke('workspace:getState'),
   selectFolder: () => ipcRenderer.invoke('workspace:selectFolder'),
-  setDefaultExtension: (extension) => ipcRenderer.invoke('workspace:setDefaultExtension', extension),
-  onDefaultExtensionChanged: (cb) => {
-    ipcRenderer.on('workspace:defaultExtensionChanged', (_event, extension) => cb(extension));
-  },
 
   openFile: (filePath) => ipcRenderer.invoke('file:open', filePath),
   newFile: () => ipcRenderer.invoke('file:new'),
