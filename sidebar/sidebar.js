@@ -3,6 +3,7 @@
   const changeFolderBtn = document.getElementById('change-folder-btn');
   const chooseFolderBtn = document.getElementById('choose-folder-btn');
   const newFileBtn = document.getElementById('new-file-btn');
+  const defaultExtension = document.getElementById('default-extension');
   const emptyStateEl = document.getElementById('empty-state');
   const fileListEl = document.getElementById('file-list');
   const collapseBtn = document.getElementById('collapse-btn');
@@ -52,7 +53,7 @@
       li.appendChild(input);
       queueMicrotask(() => {
         input.focus();
-        input.select();
+        input.setSelectionRange(0, input.value.length - drawingExtension(input.value).length);
       });
       return li;
     }
@@ -114,7 +115,7 @@
     if (currentFiles.length === 0) {
       const li = document.createElement('li');
       li.className = 'no-files';
-      li.textContent = 'No .excalidraw files in this folder.';
+      li.textContent = 'No Excalidraw drawings in this folder.';
       fileListEl.appendChild(li);
       return;
     }
@@ -139,6 +140,12 @@
   collapseBtn.addEventListener('click', () => window.workspaceAPI.toggleSidebar());
   expandBtn.addEventListener('click', () => window.workspaceAPI.toggleSidebar());
 
+  defaultExtension.addEventListener('change', () => {
+    window.workspaceAPI.setDefaultExtension(defaultExtension.value);
+  });
+  window.workspaceAPI.onDefaultExtensionChanged((extension) => {
+    defaultExtension.value = extension;
+  });
   window.workspaceAPI.onCollapsedChanged(setCollapsed);
 
   window.workspaceAPI.onWorkspaceChanged((workspaceDir) => {
@@ -153,6 +160,7 @@
   window.workspaceAPI.getInitialState().then((state) => {
     if (!state) return;
     currentFilePath = state.currentFilePath || null;
+    defaultExtension.value = state.defaultExtension;
     setCollapsed(state.collapsed);
     renderWorkspaceHeader(state.workspaceDir);
     renderFileList(state.files);

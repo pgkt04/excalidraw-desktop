@@ -136,6 +136,25 @@ body.collapsed .collapsed-rail {
   flex: 1;
 }
 
+.default-format {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.default-format select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
 .file-row {
   display: flex;
   align-items: center;

@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src data: blob:; worker-src 'self' blob:; connect-src 'self' data:" />
+  </head>
+  <body>
+    <script type="module">
+      import { SVG_DOCUMENT_PREAMBLE } from '@excalidraw/common';
+      import { decodeSvgBase64Payload, exportToSvg } from '@excalidraw/excalidraw/scene/export';
+
+      window.EXCALIDRAW_ASSET_PATH = '/';
+      window.EXCALIDRAW_EXPORT_SOURCE = 'https://excalidraw.com';
+
+      window.readDrawing = async (svg) => {
+        try {
+          return JSON.parse(decodeSvgBase64Payload({ svg }));
+        } catch {
+          throw new Error('No readable scene in this SVG. Export it from Excalidraw with Embed scene enabled.');
+        }
+      };
+      window.renderDrawing = async ({ elements, appState, files }) => {
+        const svg = await exportToSvg(
+          elements.filter((element) => !element.isDeleted),
+          { exportBackground: true, viewBackgroundColor: '#ffffff', ...appState, exportEmbedScene: true },
+          files,
+        );
+        if (!svg.querySelector('metadata')?.textContent.trim()) {
+          throw new Error('Excalidraw could not embed the editable scene.');
+        }
+        return SVG_DOCUMENT_PREAMBLE + svg.outerHTML;
+      };
+    </script>
+  </body>
+</html>

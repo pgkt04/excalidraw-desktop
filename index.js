@@ -3,6 +3,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
+const { readCanvas, setCanvas } = require('./drawing/canvas');
+const { readDrawing, writeDrawing } = require('./drawing/files');
+const { drawingExtension, computeNewFilePath, sanitizeFileName } = require('./drawing/paths');
 
 const GITHUB_OWNER = 'pgkt04';
 const GITHUB_REPO = 'excalidraw-desktop';
@@ -21,6 +24,9 @@ const BUNDLE_ORIGIN = 'app://bundle';
 const BUNDLE_URL = `${BUNDLE_ORIGIN}/`;
 const BUNDLE_DIR = path.join(__dirname, 'app-bundle');
 const HAS_BUNDLE = fs.existsSync(path.join(BUNDLE_DIR, 'index.html'));
+const JSON_EXTENSION = '.excalidraw';
+const SVG_EXTENSION = '.excalidraw.svg';
+const SVG_FILTER = process.platform === 'darwin' ? 'svg' : 'excalidraw.svg';
 const CONTENT_ORIGINS = new Set([EXCALIDRAW_ORIGIN, BUNDLE_ORIGIN]);
 const ERR_ABORTED = -3;
 const FONT_CACHE_DELAY_MS = 5000;
@@ -141,6 +147,10 @@ function loadWorkspaceState() {
   } catch {
     return {};
   }
+}
+
+function defaultExtension() {
+  return loadWorkspaceState().defaultExtension === SVG_EXTENSION ? SVG_EXTENSION : JSON_EXTENSION;
 }
 
 function saveWorkspaceState(state) {
@@ -297,10 +307,9 @@ async function checkForUpdates({ force = false } = {}) {
 function getFilePathFromArgv(argv) {
   // In packaged app: argv = [appPath, ...args]
   // In dev (npm start): argv = [electron, '.', ...args]
-  // We look for an argument ending in .excalidraw
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg && !arg.startsWith('-') && arg.endsWith('.excalidraw')) {
+    if (arg && !arg.startsWith('-') && drawingExtension(arg)) {
       const resolved = path.resolve(arg);
       if (fs.existsSync(resolved)) {
         return resolved;
@@ -308,10 +317,6 @@ function getFilePathFromArgv(argv) {
     }
   }
   return null;
-}
-
-function hashData(data) {
-  return crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
 }
 
 function contentWebContentsFor(win) {
@@ -351,36 +356,20 @@ function withTimeout(promise, ms, onTimeoutMessage) {
   });
 }
 
-// Read the current canvas state out of the loaded excalidraw.com page's own
-// localStorage (the same keys it already persists itself as the user draws).
 async function readCanvasStateFromWindow(win) {
-  const result = await withTimeout(
-    contentWebContentsFor(win).executeJavaScript(`
-      (function() {
-        try {
-          return {
-            elements: JSON.parse(localStorage.getItem('excalidraw') || '[]'),
-            appState: JSON.parse(localStorage.getItem('excalidraw-state') || '{}'),
-            files: JSON.parse(localStorage.getItem('excalidraw-files') || '{}'),
-          };
-        } catch (e) {
-          return null;
-        }
-      })();
-    `),
-    8000,
-    'Timed out or failed reading canvas state from content view:',
-  );
-  return result === undefined ? null : result;
+  const contents = contentWebContentsFor(win);
+  if (!CONTENT_ORIGINS.has(contents.mainFrame.origin)) return null;
+  return (await withTimeout(readCanvas(contents), 8000, 'Failed to read the drawing:')) ?? null;
 }
 
-// Dirty-comparison hash deliberately covers only elements + files (the actual
-// drawing content), not appState — appState carries ephemeral UI/view state
-// (scroll position, zoom, welcome-screen flags, etc.) that Excalidraw mutates
-// on its own even with zero user edits, which caused false-positive "unsaved
-// changes" prompts when it was included.
-function hashContent(data) {
-  return hashData({ elements: data.elements, files: data.files });
+// Loading an image changes its status and revision, not the drawing. Its fileId identifies the content.
+function hashContent({ elements }) {
+  const drawing = elements.map((element) => {
+    if (element.type !== 'image') return element;
+    const { status, version, versionNonce, updated, ...image } = element;
+    return image;
+  });
+  return crypto.createHash('sha256').update(JSON.stringify(drawing)).digest('hex');
 }
 
 async function hashCanvasState(win) {
@@ -416,7 +405,7 @@ async function hasUnsavedChanges(win) {
   if (!state) return false;
 
   const data = await readCanvasStateFromWindow(win);
-  if (data === null) return false;
+  if (data === null) return true;
 
   if (state.lastSavedSnapshotHash === null) {
     // Never saved yet: only consider it dirty if there's actually something drawn.
@@ -426,94 +415,40 @@ async function hasUnsavedChanges(win) {
   return hashContent(data) !== state.lastSavedSnapshotHash;
 }
 
-// Read a .excalidraw file and inject its contents into the content view via localStorage.
-// Low-level: does not perform any dirty-check. Use openFileInWindow() for that.
-function loadFileIntoWindow(win, filePath) {
-  const contentWebContents = contentWebContentsFor(win);
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const settle = (value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(safetyTimer);
-      resolve(value);
-    };
-    // Defensive fallback in case 'did-finish-load' never fires after reload()
-    // for some unforeseen reason — without this, the IPC call awaiting this
-    // promise (Save/Open from the sidebar or menu) would hang forever.
-    const safetyTimer = setTimeout(() => {
-      console.error('Timed out waiting for content view to reload:', filePath);
-      settle(false);
-    }, 15000);
-
-    try {
-      const raw = fs.readFileSync(filePath, 'utf8');
-      const data = JSON.parse(raw);
-
-      const elements = data.elements || [];
-      const appState = data.appState || {};
-      const files = data.files || {};
-
-      // Note: we deliberately don't gate this on contentWebContents.isLoading() —
-      // it can still report true from inside a 'did-finish-load' handler (the very
-      // callers of this function), which would wait on a second did-finish-load
-      // that never fires. executeJavaScript works fine as soon as the DOM/localStorage
-      // exist, and the reload() below re-reads whatever we just set regardless.
-      //
-      // excalidraw.com flushes its own pending debounced autosave synchronously
-      // on 'beforeunload'/'unload' (LocalData.flushSave() in its App.tsx), which
-      // fires the instant reload() below starts navigating away — i.e. strictly
-      // AFTER we've written here. If a save was still pending (which is common,
-      // since its debounce resets on nearly any interaction, including moving
-      // the mouse toward the button that got us here), that flush silently
-      // overwrites what we just wrote with stale pre-navigation elements/appState.
-      // No delay before writing can avoid this, since the flush is triggered by
-      // navigating away, not by a fixed timer. So instead we neutralize further
-      // localStorage writes right after our own, making that flush a no-op —
-      // excalidraw.com calls localStorage.setItem() directly (not a cached
-      // reference), so overriding it here reliably intercepts it.
-      contentWebContents
-        .executeJavaScript(`
-          try {
-            const setItem = Storage.prototype.setItem.bind(localStorage);
-            localStorage.setItem = function () {};
-            setItem("excalidraw", JSON.stringify(${JSON.stringify(elements)}));
-            setItem("excalidraw-state", JSON.stringify(${JSON.stringify(appState)}));
-            setItem("excalidraw-files", JSON.stringify(${JSON.stringify(files)}));
-            true;
-          } catch(e) {
-            console.error("Failed to inject excalidraw data:", e);
-            false;
-          }
-        `)
-        .then(() => {
-          contentWebContents.once('did-finish-load', async () => {
-            const state = windowState.get(win.id);
-            if (state) {
-              state.currentFilePath = filePath;
-              state.lastSavedSnapshotHash = await waitForStableCanvasHash(win);
-              win.setTitle(`${path.basename(filePath)} — Excalidraw`);
-              notifyCurrentFileChanged(win);
-            }
-            settle(true);
-          });
-          contentWebContents.reload();
-        })
-        .catch((err) => {
-          console.error('Failed to inject .excalidraw file into content view:', err);
-          settle(false);
-        });
-    } catch (err) {
-      console.error('Failed to load .excalidraw file:', err);
-      settle(false);
+async function loadFileIntoWindow(win, filePath) {
+  const state = windowState.get(win.id);
+  if (!state || state.saving) return false;
+  const contents = state.contentView.webContents;
+  const load = Symbol();
+  state.loading = load;
+  try {
+    const data = filePath ? await readDrawing(filePath) : { elements: [], appState: {}, files: {} };
+    if (state.loading !== load || !CONTENT_ORIGINS.has(contents.mainFrame.origin)) return false;
+    const stored = await withTimeout(setCanvas(contents, data).then(() => true), 8000, 'Failed to load the drawing:');
+    if (!stored) throw new Error('Could not load the drawing and its images into the editor.');
+    const reloaded = await withTimeout(new Promise((resolve) => {
+      onceContentLoaded(contents, () => resolve(true));
+      contents.reload();
+    }), 15000, 'Timed out reloading the drawing.');
+    if (!reloaded || state.loading !== load || win.isDestroyed()) return false;
+    state.currentFilePath = filePath || null;
+    if (filePath) {
+      state.lastSavedSnapshotHash = await waitForStableCanvasHash(win);
+      win.setTitle(`${path.basename(filePath)} — Excalidraw`);
+      notifyCurrentFileChanged(win);
     }
-  });
+    return true;
+  } catch (err) {
+    dialog.showErrorBox('Open Failed', err.message || String(err));
+    return false;
+  } finally {
+    if (state.loading === load) state.loading = null;
+  }
 }
 
-// High-level open: checks for unsaved changes first, then reuses loadFileIntoWindow.
 async function openFileInWindow(win, filePath) {
-  if (!win || !filePath) return false;
+  const state = win && windowState.get(win.id);
+  if (!filePath || !state || state.loading || state.saving) return false;
 
   if (await hasUnsavedChanges(win)) {
     const { response } = await dialog.showMessageBox(win, {
@@ -535,72 +470,53 @@ async function openFileInWindow(win, filePath) {
   return loadFileIntoWindow(win, filePath);
 }
 
-async function writeCanvasToFile(targetPath, data) {
-  const payload = {
-    type: 'excalidraw',
-    version: 2,
-    source: 'https://excalidraw.com',
-    elements: data.elements,
-    appState: data.appState,
-    files: data.files,
-  };
-  fs.writeFileSync(targetPath, JSON.stringify(payload, null, 2));
-}
-
-async function saveCurrentWindow(win) {
-  const state = windowState.get(win.id);
-  if (!state) return false;
-
-  if (!state.currentFilePath) {
-    return saveAsCurrentWindow(win);
-  }
-
-  const data = await readCanvasStateFromWindow(win);
-  if (!data) {
-    dialog.showErrorBox('Save Failed', 'Could not read the current drawing state.');
-    return false;
-  }
-
-  try {
-    await writeCanvasToFile(state.currentFilePath, data);
-    state.lastSavedSnapshotHash = hashContent(data);
-    refreshFileList(win);
-    return true;
-  } catch (err) {
-    dialog.showErrorBox('Save Failed', err.message || String(err));
-    return false;
-  }
-}
-
-async function saveAsCurrentWindow(win) {
-  const state = windowState.get(win.id);
-  if (!state) return false;
-
-  const defaultDir = state.workspaceDir || app.getPath('documents');
-  const { canceled, filePath: chosenPath } = await dialog.showSaveDialog(win, {
-    defaultPath: path.join(defaultDir, 'Untitled.excalidraw'),
-    filters: [{ name: 'Excalidraw Files', extensions: ['excalidraw'] }],
+async function chooseSavePath(win, state) {
+  const extension = defaultExtension();
+  const base = state.currentFilePath
+    ? path.basename(state.currentFilePath).slice(0, -drawingExtension(state.currentFilePath).length)
+    : 'Untitled';
+  const filters = [
+    { name: 'Excalidraw drawing', extensions: ['excalidraw'] },
+    { name: 'SVG with embedded scene', extensions: [SVG_FILTER] },
+  ];
+  if (extension === SVG_EXTENSION) filters.reverse();
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: path.join(state.workspaceDir || app.getPath('documents'), base + extension),
+    filters,
   });
-
-  if (canceled || !chosenPath) return false;
-
-  const data = await readCanvasStateFromWindow(win);
-  if (!data) {
-    dialog.showErrorBox('Save Failed', 'Could not read the current drawing state.');
-    return false;
+  if (canceled || !filePath) return null;
+  if (drawingExtension(filePath)) return filePath;
+  const target = /\.svg$/i.test(filePath) ? filePath.slice(0, -4) + SVG_EXTENSION : filePath + extension;
+  if (fs.existsSync(target)) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning', buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1,
+      message: `Replace "${path.basename(target)}"?`,
+    });
+    if (response !== 0) return null;
   }
+  return target;
+}
 
+async function saveCurrentWindow(win, saveAs = false) {
+  const state = windowState.get(win.id);
+  if (!state || state.loading || state.saving) return false;
+  state.saving = true;
   try {
-    await writeCanvasToFile(chosenPath, data);
-    state.currentFilePath = chosenPath;
+    const target = saveAs || !state.currentFilePath ? await chooseSavePath(win, state) : state.currentFilePath;
+    if (!target) return false;
+    const data = await readCanvasStateFromWindow(win);
+    if (!data) throw new Error('Could not read the drawing and its images. The file was not changed.');
+    await writeDrawing(target, data);
     state.lastSavedSnapshotHash = hashContent(data);
-    win.setTitle(`${path.basename(chosenPath)} — Excalidraw`);
-    notifyCurrentFileChanged(win);
-
-    const chosenDir = path.dirname(chosenPath);
-    if (chosenDir !== state.workspaceDir) {
-      setWorkspace(win, chosenDir);
-      saveWorkspaceState({ ...loadWorkspaceState(), lastWorkspaceDir: chosenDir });
+    if (state.currentFilePath !== target) {
+      state.currentFilePath = target;
+      win.setTitle(`${path.basename(target)} — Excalidraw`);
+      notifyCurrentFileChanged(win);
+    }
+    const dir = path.dirname(target);
+    if (dir !== state.workspaceDir) {
+      setWorkspace(win, dir);
+      saveWorkspaceState({ ...loadWorkspaceState(), lastWorkspaceDir: dir });
     } else {
       refreshFileList(win);
     }
@@ -608,6 +524,8 @@ async function saveAsCurrentWindow(win) {
   } catch (err) {
     dialog.showErrorBox('Save Failed', err.message || String(err));
     return false;
+  } finally {
+    state.saving = false;
   }
 }
 
@@ -616,7 +534,7 @@ function scanWorkspaceFiles(dir) {
   try {
     return fs
       .readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.excalidraw'))
+      .filter((entry) => entry.isFile() && drawingExtension(entry.name))
       .map((entry) => {
         const filePath = path.join(dir, entry.name);
         let mtimeMs = 0;
@@ -732,38 +650,11 @@ async function openFileDialogInWindow(win) {
   if (!win) return;
   const { canceled, filePaths } = await dialog.showOpenDialog(win, {
     properties: ['openFile'],
-    filters: [{ name: 'Excalidraw Files', extensions: ['excalidraw'] }],
+    filters: [{ name: 'Excalidraw drawings', extensions: ['excalidraw', SVG_FILTER] }],
   });
   if (canceled || !filePaths[0]) return;
   await openFileInWindow(win, filePaths[0]);
 }
-
-const ILLEGAL_FILENAME_CHARS_REGEX = /[\\/:*?"<>|\x00-\x1F]/g;
-const WINDOWS_RESERVED_NAMES = new Set([
-  'CON',
-  'PRN',
-  'AUX',
-  'NUL',
-  'COM1',
-  'COM2',
-  'COM3',
-  'COM4',
-  'COM5',
-  'COM6',
-  'COM7',
-  'COM8',
-  'COM9',
-  'LPT1',
-  'LPT2',
-  'LPT3',
-  'LPT4',
-  'LPT5',
-  'LPT6',
-  'LPT7',
-  'LPT8',
-  'LPT9',
-]);
-const MAX_BASENAME_LENGTH = 150;
 
 // Includes time down to the second so repeated "New File" calls in the same
 // minute (e.g. blank-name submits) don't collide and fall through to the
@@ -778,36 +669,6 @@ function formatDateForFilename(date = new Date()) {
   return `${year}-${month}-${day}_${hours}-${minutes}-${seconds}`;
 }
 
-// Sanitizes a user-supplied base name (no extension) for use as a filename.
-// Returns '' if nothing usable remains; callers decide the fallback.
-function sanitizeBaseName(name) {
-  let result = String(name || '').replace(ILLEGAL_FILENAME_CHARS_REGEX, '');
-  result = result.replace(/\.excalidraw$/i, '');
-  // Windows silently drops trailing dots/spaces from the actual filename on disk,
-  // which would otherwise desync what's shown from what's created.
-  result = result.trim().replace(/[. ]+$/, '');
-  if (!result) return '';
-  if (WINDOWS_RESERVED_NAMES.has(result.toUpperCase())) return '';
-  return result.slice(0, MAX_BASENAME_LENGTH);
-}
-
-function ensureExcalidrawExtension(name) {
-  return name.endsWith('.excalidraw') ? name : `${name}.excalidraw`;
-}
-
-function computeNewFilePath(dir, baseName) {
-  const sanitized = sanitizeBaseName(baseName) || 'Untitled';
-  let candidate = path.join(dir, ensureExcalidrawExtension(sanitized));
-  let counter = 2;
-  while (fs.existsSync(candidate)) {
-    candidate = path.join(dir, `${sanitized} (${counter}).excalidraw`);
-    counter += 1;
-  }
-  return candidate;
-}
-
-// Shows a small modal BrowserWindow prompting for a new file's base name.
-// Resolves the entered name, or null if the dialog was cancelled/closed.
 function promptForNewFileName(parentWin, defaultName, existingNames) {
   return new Promise((resolve) => {
     let settled = false;
@@ -851,7 +712,7 @@ function promptForNewFileName(parentWin, defaultName, existingNames) {
     dialogWin.once('ready-to-show', () => dialogWin.show());
 
     dialogWin.loadFile(path.join(__dirname, 'dialogs', 'new-file-dialog.html'), {
-      query: { default: defaultName },
+      query: { default: defaultName, extension: defaultExtension() },
     });
   });
 }
@@ -861,26 +722,13 @@ async function createNewFileInWindow(win) {
   if (!state || !state.workspaceDir) return false;
 
   const defaultName = `drawing_${formatDateForFilename()}`;
-  const existingNames = fs
-    .readdirSync(state.workspaceDir)
-    .filter((f) => f.endsWith('.excalidraw'))
-    .map((f) => f.slice(0, -'.excalidraw'.length).toLowerCase());
-  const inputName = await promptForNewFileName(win, defaultName, existingNames);
-  if (inputName === null) return false; // user cancelled
-
-  const baseName = inputName.trim() || defaultName;
-  const newPath = computeNewFilePath(state.workspaceDir, baseName);
-  const skeleton = {
-    type: 'excalidraw',
-    version: 2,
-    source: 'https://excalidraw.com',
-    elements: [],
-    appState: {},
-    files: {},
-  };
-
+  let newPath;
   try {
-    fs.writeFileSync(newPath, JSON.stringify(skeleton, null, 2));
+    const existingNames = fs.readdirSync(state.workspaceDir).map((name) => name.toLowerCase());
+    const name = await promptForNewFileName(win, defaultName, existingNames);
+    if (name === null) return false;
+    newPath = computeNewFilePath(state.workspaceDir, name, drawingExtension(name) || defaultExtension());
+    await writeDrawing(newPath, { elements: [], appState: {}, files: {} }, { exclusive: true });
   } catch (err) {
     dialog.showErrorBox('New File Failed', err.message || String(err));
     return false;
@@ -890,18 +738,12 @@ async function createNewFileInWindow(win) {
   return openFileInWindow(win, newPath);
 }
 
-function sanitizeFileName(name) {
-  const sanitized = sanitizeBaseName(name);
-  if (!sanitized) return '';
-  return ensureExcalidrawExtension(sanitized);
-}
-
 async function renameFileInWindow(win, oldPath, newName) {
   const state = windowState.get(win.id);
   if (!state || !state.workspaceDir) return false;
 
-  const sanitized = sanitizeFileName(newName);
-  if (!sanitized || sanitized === '.excalidraw') return false;
+  const sanitized = sanitizeFileName(newName, oldPath);
+  if (!sanitized) return false;
 
   const newPath = path.join(state.workspaceDir, sanitized);
   if (newPath === oldPath) return true;
@@ -1079,24 +921,23 @@ function createWindow(filePath) {
     forceClosing: false,
   });
 
-  // Intercept Ctrl+S at the webContents level: on Linux/Windows the menu bar is
-  // hidden, which breaks Electron's menu-accelerator dispatch, so CmdOrCtrl+S
-  // would otherwise fall through to excalidraw.com's own Ctrl+S handler.
-  const handleSaveShortcut = (event, input) => {
+  // With the menu bar hidden, these shortcuts would otherwise go to the website.
+  const handleFileShortcut = (event, input) => {
     if (input.type !== 'keyDown' || input.isAutoRepeat) return;
     if (!(input.control || input.meta) || input.alt) return;
-    if (input.key.toLowerCase() !== 's') return;
-
-    event.preventDefault();
-    if (input.shift) {
-      void saveAsCurrentWindow(win);
-    } else {
-      void saveCurrentWindow(win);
+    const key = input.key.toLowerCase();
+    if (key === 's') {
+      event.preventDefault();
+      void saveCurrentWindow(win, input.shift);
+    } else if (key === 'o') {
+      event.preventDefault();
+      if (input.shift) void chooseWorkspaceFolder(win);
+      else void openFileDialogInWindow(win);
     }
   };
 
-  contentView.webContents.on('before-input-event', handleSaveShortcut);
-  sidebarView.webContents.on('before-input-event', handleSaveShortcut);
+  contentView.webContents.on('before-input-event', handleFileShortcut);
+  sidebarView.webContents.on('before-input-event', handleFileShortcut);
 
   win.contentView.addChildView(sidebarView);
   win.contentView.addChildView(contentView);
@@ -1104,37 +945,12 @@ function createWindow(filePath) {
   sidebarView.webContents.loadFile(path.join(__dirname, 'sidebar', 'index.html'));
   trackMainFrameHttpStatus(contentView.webContents);
 
-  const initializeContent = () => {
-    if (filePath) return loadFileIntoWindow(win, filePath);
-    return contentView.webContents
-      .executeJavaScript(`
-        try {
-          const setItem = Storage.prototype.setItem.bind(localStorage);
-          localStorage.setItem = function () {};
-          setItem("excalidraw", "[]");
-          setItem("excalidraw-state", "{}");
-          setItem("excalidraw-files", "{}");
-          true;
-        } catch (e) {
-          console.error("Failed to clear excalidraw data:", e);
-          false;
-        }
-      `)
-      .then(
-        () =>
-          new Promise((resolve) => {
-            onceContentLoaded(contentView.webContents, resolve);
-            contentView.webContents.reload();
-          }),
-      );
-  };
-
   let startupStarted = false;
   let startupDone = false;
   const startContent = () => {
     startupStarted = true;
     contentView.webContents.focus();
-    void initializeContent().finally(() => {
+    void loadFileIntoWindow(win, filePath).finally(() => {
       startupDone = true;
     });
   };
@@ -1153,8 +969,7 @@ function createWindow(filePath) {
     if (httpResponseCode >= 400) fallBackToBundle(url);
   });
 
-  // Delayed: the page registers its fonts after load, and an executeJavaScript()
-  // next to the startup reload in initializeContent can hang (see withTimeout).
+  // The page registers its fonts after load, and the startup reload can interrupt caching.
   let fontCacheTimer = null;
   contentView.webContents.on('did-finish-load', () => {
     clearTimeout(fontCacheTimer);
@@ -1189,6 +1004,7 @@ function createWindow(filePath) {
     }
 
     event.preventDefault();
+    if (state.loading || state.saving) return;
 
     (async () => {
       if (await hasUnsavedChanges(win)) {
@@ -1239,7 +1055,18 @@ ipcMain.handle('workspace:getState', (event) => {
     files: scanWorkspaceFiles(state.workspaceDir),
     currentFilePath: state.currentFilePath,
     collapsed: !state.sidebarVisible,
+    defaultExtension: defaultExtension(),
   };
+});
+
+ipcMain.handle('workspace:setDefaultExtension', (event, extension) => {
+  if (extension !== JSON_EXTENSION && extension !== SVG_EXTENSION) return;
+  const state = windowState.get(BrowserWindow.fromWebContents(event.sender)?.id);
+  if (state?.sidebarView.webContents !== event.sender) return;
+  saveWorkspaceState({ ...loadWorkspaceState(), defaultExtension: extension });
+  for (const { sidebarView } of windowState.values()) {
+    sidebarView.webContents.send('workspace:defaultExtensionChanged', extension);
+  }
 });
 
 ipcMain.handle('sidebar:toggle', (event) => {
@@ -1280,7 +1107,7 @@ ipcMain.handle('file:save', async (event) => {
 ipcMain.handle('file:saveAs', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return false;
-  return saveAsCurrentWindow(win);
+  return saveCurrentWindow(win, true);
 });
 
 ipcMain.handle('dialog:new-file-submit', (event, name) => {
@@ -1308,7 +1135,7 @@ ipcMain.handle('dialog:new-file-getExistingNames', (event) => {
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
 
-  if (!filePath.endsWith('.excalidraw')) return;
+  if (!drawingExtension(filePath)) return;
 
   if (app.isReady()) {
     createWindow(filePath);
@@ -1433,7 +1260,7 @@ const template = [
         accelerator: 'CmdOrCtrl+Shift+S',
         click: () => {
           const win = BrowserWindow.getFocusedWindow();
-          if (win) void saveAsCurrentWindow(win);
+          if (win) void saveCurrentWindow(win, true);
         },
       },
       { type: 'separator' },

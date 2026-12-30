@@ -31,6 +31,14 @@ chmod +x Excalidraw-*.AppImage
 ## File Association
 The app registers itself as a handler for `.excalidraw` files. You can double-click any `.excalidraw` file to open it directly in the app. On Windows (NSIS installer), you'll be prompted during installation; on macOS and Linux, it's automatic.
 
+## Editable SVG files
+
+Open a `.excalidraw.svg` from the sidebar or with **Ctrl+O** (**Cmd+O** on macOS). To make one in Excalidraw, choose **Export image**, enable **Embed scene**, and export as SVG. A plain SVG without the scene can't be opened as a drawing.
+
+**Save** keeps the file's format. For `.excalidraw.svg`, it updates both the visible image and the editable scene, including images you added to the canvas. Use **Save As** to switch formats by changing the filename extension.
+
+New drawings use `.excalidraw` by default. Change **Default format** in the sidebar to use `.excalidraw.svg` instead, or choose a format for one drawing in **New File**. The app doesn't take over your system's `.svg` file association.
+
 ## Development
 Before building the project, ensure you have the following prerequisites installed:
 
@@ -52,13 +60,15 @@ Build the bundled offline fallback (a pinned [excalidraw-app](https://github.com
 ```bash
 npm run build:excalidraw
 ```
-It needs git and a network connection, and fetches yarn through `npx`. The `dist` scripts run it first. Without `app-bundle/`, `npm start` has no offline fallback.
+It needs Git and a network connection, and fetches Yarn through `npx`. The `dist` scripts run it first. The bundle supplies the offline editor and the SVG reader and exporter, even when you use the live site.
 
 ### Running
 To run the app in development mode:
 ```bash
 npm start
 ```
+
+Run `npm test` for file handling tests. After building the bundle, run `npm run test:svg` to exercise an embedded image in a fresh offline Electron window.
 
 ### Building
 To create a production build:

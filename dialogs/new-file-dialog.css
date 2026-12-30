@@ -74,14 +74,20 @@ label {
   outline: none;
 }
 
-.extension-label {
-  color: var(--muted);
-  white-space: nowrap;
+#file-extension {
+  border: none;
+  border-left: 1px solid var(--border);
+  padding-left: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
 }
 
 .feedback {
   margin: 0;
-  min-height: 32px;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;

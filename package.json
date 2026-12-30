@@ -1,10 +1,11 @@
 {
   "name": "excalidraw",
   "productName": "Excalidraw",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test test/*.test.js",
+    "test:svg": "node test/svg-roundtrip.js",
     "start": "electron .",
     "build:excalidraw": "node scripts/build-excalidraw.js",
     "dist": "npm run build:excalidraw && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder",
@@ -19,8 +20,8 @@
   "license": "ISC",
   "description": "Excalidraw desktop application for Linux, Windows, and Mac.",
   "devDependencies": {
-    "electron": "^43.4.1",
-    "electron-builder": "^26.15.3"
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "app.excalidraw",
@@ -34,6 +35,7 @@
       "node_modules/**/*",
       "sidebar/**/*",
       "dialogs/**/*",
+      "drawing/**/*",
       "index.js",
       "package.json"
     ],

@@ -27,12 +27,20 @@
       </div>
 
       <ul id="file-list" class="file-list"></ul>
+      <label class="default-format">
+        Default format
+        <select id="default-extension">
+          <option value=".excalidraw">.excalidraw</option>
+          <option value=".excalidraw.svg">.excalidraw.svg</option>
+        </select>
+      </label>
     </div>
 
     <div class="collapsed-rail">
       <button id="expand-btn" class="icon-btn" title="Expand sidebar (Cmd/Ctrl+B)">»</button>
     </div>
 
+    <script src="../drawing/paths.js"></script>
     <script src="sidebar.js"></script>
   </body>
 </html>

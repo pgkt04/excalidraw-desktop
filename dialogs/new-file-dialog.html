@@ -14,14 +14,18 @@
       <label for="name-input">File name</label>
       <div class="input-row">
         <input id="name-input" type="text" autocomplete="off" spellcheck="false" />
-        <span class="extension-label">.excalidraw</span>
+        <select id="file-extension" aria-label="File format">
+          <option value=".excalidraw">.excalidraw</option>
+          <option value=".excalidraw.svg">.excalidraw.svg</option>
+        </select>
       </div>
-      <p id="feedback" class="feedback"></p>
+      <p id="feedback" class="feedback" aria-live="polite"></p>
       <div class="actions">
         <button type="button" id="cancel-btn">Cancel</button>
         <button type="submit" id="create-btn">Create</button>
       </div>
     </form>
+    <script src="../drawing/paths.js"></script>
     <script src="new-file-dialog.js"></script>
   </body>
 </html>
