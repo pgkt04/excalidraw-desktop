@@ -31,6 +31,10 @@ chmod +x Excalidraw-*.AppImage
 ## File Association
 The app registers itself as a handler for `.excalidraw` files. You can double-click any `.excalidraw` file to open it directly in the app. On Windows (NSIS installer), you'll be prompted during installation; on macOS and Linux, it's automatic.
 
+## File sidebar
+
+Uncheck **View → Show File Sidebar** to hide the sidebar and its expand button. Check it again to bring them back. This setting applies to all windows and survives a restart. To collapse the sidebar but keep its expand button, press **Ctrl+B** (**Cmd+B** on macOS).
+
 ## Editable SVG files
 
 Open a `.excalidraw.svg` from the sidebar or with **Ctrl+O** (**Cmd+O** on macOS). To make one in Excalidraw, choose **Export image**, enable **Embed scene**, and export as SVG. A plain SVG without the scene can't be opened as a drawing.

@@ -38,6 +38,7 @@ let updateCheckPromise = null;
 
 // Per-window state: { win, contentView, sidebarView, sidebarVisible, workspaceDir, currentFilePath, lastSavedSnapshotHash, forceClosing }
 const windowState = new Map();
+let sidebarEnabled = loadWorkspaceState().sidebarEnabled !== false;
 // Per-directory watchers, refcounted across windows: dir -> { watcher, subscribers: Set<winId>, debounceTimer }
 const workspaceWatchers = new Map();
 // In-flight New File dialogs, keyed by the dialog window's webContents.id: -> { resolve, existingNames }
@@ -808,15 +809,30 @@ function layoutViews(win) {
   const state = windowState.get(win.id);
   if (!state) return;
 
-  const { width, height } = win.getContentBounds();
-  const sidebarWidth = state.sidebarVisible ? SIDEBAR_WIDTH : SIDEBAR_COLLAPSED_WIDTH;
-
-  state.sidebarView.setBounds({ x: 0, y: 0, width: sidebarWidth, height });
+  const { width, height } = win.contentView.getBounds();
+  let sidebarWidth = 0;
+  if (sidebarEnabled) {
+    sidebarWidth = state.sidebarVisible ? SIDEBAR_WIDTH : SIDEBAR_COLLAPSED_WIDTH;
+    state.sidebarView.setBounds({ x: 0, y: 0, width: sidebarWidth, height });
+  }
   state.contentView.setBounds({ x: sidebarWidth, y: 0, width: Math.max(0, width - sidebarWidth), height });
 }
 
+function setSidebarEnabled(enabled) {
+  if (enabled === sidebarEnabled) return;
+  sidebarEnabled = enabled;
+  saveWorkspaceState({ ...loadWorkspaceState(), sidebarEnabled });
+  menu.getMenuItemById('show-file-sidebar').checked = enabled;
+  menu.getMenuItemById('toggle-sidebar').enabled = enabled;
+  for (const { win, sidebarView, contentView } of windowState.values()) {
+    if (!enabled && sidebarView.webContents.isFocused()) contentView.webContents.focus();
+    sidebarView.setVisible(enabled);
+    layoutViews(win);
+  }
+}
+
 function toggleSidebar(win) {
-  if (!win) return;
+  if (!win || !sidebarEnabled) return;
   const state = windowState.get(win.id);
   if (!state) return;
 
@@ -895,7 +911,9 @@ function createWindow(filePath) {
 
   const contentView = new WebContentsView({
     webPreferences: {
-      nodeIntegration: true,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
     },
   });
 
@@ -921,7 +939,6 @@ function createWindow(filePath) {
     forceClosing: false,
   });
 
-  // With the menu bar hidden, these shortcuts would otherwise go to the website.
   const handleFileShortcut = (event, input) => {
     if (input.type !== 'keyDown' || input.isAutoRepeat) return;
     if (!(input.control || input.meta) || input.alt) return;
@@ -939,6 +956,7 @@ function createWindow(filePath) {
   contentView.webContents.on('before-input-event', handleFileShortcut);
   sidebarView.webContents.on('before-input-event', handleFileShortcut);
 
+  sidebarView.setVisible(sidebarEnabled);
   win.contentView.addChildView(sidebarView);
   win.contentView.addChildView(contentView);
 
@@ -981,13 +999,7 @@ function createWindow(filePath) {
   contentView.webContents.loadURL(EXCALIDRAW_URL);
 
   layoutViews(win);
-  win.on('resize', () => layoutViews(win));
-
-  // Hide menu bar visually for Windows and Linux, but still keeps keyboard shortcuts working
-  if (process.platform === 'win32' || process.platform === 'linux') {
-    win.setMenuBarVisibility(false);
-    win.setAutoHideMenuBar(false);
-  }
+  win.contentView.on('bounds-changed', () => layoutViews(win));
 
   const initialWorkspaceDir = filePath
     ? path.dirname(filePath)
@@ -1263,15 +1275,6 @@ const template = [
           if (win) void saveCurrentWindow(win, true);
         },
       },
-      { type: 'separator' },
-      {
-        label: 'Toggle Sidebar',
-        accelerator: 'CmdOrCtrl+B',
-        click: () => {
-          const win = BrowserWindow.getFocusedWindow();
-          if (win) toggleSidebar(win);
-        },
-      },
     ],
   },
   {
@@ -1289,6 +1292,21 @@ const template = [
   {
     label: 'View',
     submenu: [
+      {
+        id: 'show-file-sidebar',
+        label: 'Show File Sidebar',
+        type: 'checkbox',
+        checked: sidebarEnabled,
+        click: (item) => setSidebarEnabled(item.checked),
+      },
+      {
+        id: 'toggle-sidebar',
+        label: 'Collapse or Expand Sidebar',
+        enabled: sidebarEnabled,
+        accelerator: 'CmdOrCtrl+B',
+        click: () => toggleSidebar(BrowserWindow.getFocusedWindow()),
+      },
+      { type: 'separator' },
       { role: 'reload' },
       { role: 'toggleDevTools' },
       { type: 'separator' },

@@ -1,7 +1,7 @@
 {
   "name": "excalidraw",
   "productName": "Excalidraw",
-  "version": "1.0.12",
+  "version": "1.1.0",
   "main": "index.js",
   "scripts": {
     "test": "node --test test/*.test.js",
